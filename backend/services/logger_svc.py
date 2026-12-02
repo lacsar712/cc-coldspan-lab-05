@@ -68,6 +68,75 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     return item
 
 
+# ---------------------------------------------------------------------------
+# CS-F05 · 仪号锁：同一仪号只能升出一份正式
+# ---------------------------------------------------------------------------
+
+def formal_logger_lock(box_code: str, logger_no: str, conn: Any | None = None) -> bool:
+    """该箱该仪号是否已有正式证（有则被锁住，不能再升第二份）。"""
+    if conn is not None:
+        return _formal_exists(conn, box_code, logger_no)
+    with connect() as c:
+        return _formal_exists(c, box_code, logger_no)
+
+
+def latest_logger(box_code: str, conn: Any | None = None) -> dict[str, Any] | None:
+    if conn is not None:
+        r = conn.execute(
+            "SELECT * FROM logger_bind WHERE box_code=? ORDER BY id DESC LIMIT 1",
+            (box_code,),
+        ).fetchone()
+    else:
+        with connect() as c:
+            r = c.execute(
+                "SELECT * FROM logger_bind WHERE box_code=? ORDER BY id DESC LIMIT 1",
+                (box_code,),
+            ).fetchone()
+    return dict(r) if r else None
+
+
+def bind_detail(box_code: str) -> dict[str, Any]:
+    """绑仪详情：最近绑定 + 复绑齐套键（复绑时间可据此对表）。"""
+    with connect() as conn:
+        binds = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM logger_bind WHERE box_code=? ORDER BY id DESC LIMIT 10",
+                (box_code,),
+            ).fetchall()
+        ]
+        rebinds = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM rebind_key WHERE box_code=? ORDER BY id DESC",
+                (box_code,),
+            ).fetchall()
+        ]
+    latest = binds[0] if binds else None
+    return {
+        "box_code": box_code,
+        "latest": latest,
+        "binds": binds,
+        "rebinds": rebinds,
+        "rebound_at": rebinds[0]["frozen_at"] if rebinds else None,
+    }
+
+
+def _formal_exists(conn: Any, box_code: str, logger_no: str) -> bool:
+    r = conn.execute(
+        "SELECT id FROM release_cert WHERE box_code=? AND status='正式' LIMIT 1",
+        (box_code,),
+    ).fetchone()
+    if not r:
+        return False
+    # 仪号锁按箱号+仪号成对：该箱的正式证即视为该仪号已占用
+    valid = conn.execute(
+        "SELECT id FROM logger_bind WHERE box_code=? AND logger_no=? AND status='有效' LIMIT 1",
+        (box_code, logger_no),
+    ).fetchone()
+    return valid is not None
+
+
 def search_keyword(kw: str) -> list[dict[str, Any]]:
     kw = (kw or "").strip()
     rows = list_items(500)

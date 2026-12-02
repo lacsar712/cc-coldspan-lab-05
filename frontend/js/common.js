@@ -187,6 +187,16 @@ window.CS = {
         text += `正式可发：${ev.formal_ok.ok ? "是" : "否"}\n`;
         text += `拒因：${(ev.blockers || []).join("；") || "无"}\n`;
         text += `交班就绪：${ev.handoff.ready ? "是" : "否"}\n`;
+        if (ev.seals) {
+          // 完好灯与断封分开读：断封未清零时不得显示完好绿
+          text += `铅封灯：${ev.seals.light_text}（完好 ${ev.seals.intact_count} · 断封 ${ev.seals.broken_count}）\n`;
+        }
+        if (ev.upgrade_gate) {
+          text += `升正闸：${ev.upgrade_gate.allowed ? "可升正" : "拒 · " + ev.upgrade_gate.reason}\n`;
+        }
+        if (ev.tracks) {
+          text += `边栏双轨：正式 ${ev.tracks["正式"].length} 条 · 旁路 ${ev.tracks["旁路"].length} 条\n`;
+        }
       } else if (overview.risk_boxes && overview.risk_boxes.length) {
         text += "\n风险箱样例：\n";
         overview.risk_boxes.slice(0, 5).forEach((r) => {

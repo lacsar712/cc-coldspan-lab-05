@@ -134,6 +134,8 @@ def survey_status(box_code: str) -> dict[str, Any] | None:
 
 
 def explain_blockers(box_code: str, lane_code: str | None = None) -> list[str]:
+    from services import seal_svc
+
     reasons: list[str] = []
     if lane_code and not lane_enabled(lane_code):
         reasons.append("廊道未启用，禁止正式收货")
@@ -146,6 +148,8 @@ def explain_blockers(box_code: str, lane_code: str | None = None) -> list[str]:
         reasons.append("超温未关，禁止交班贯验双绿")
     if is_on_hold(box_code):
         reasons.append("扣留中，禁止路段铅封")
+    if seal_svc.is_broken_unrebound(box_code):
+        reasons.append("断封未复绑，禁止升正")
     if not has_intact_seal(box_code):
         reasons.append("无完好铅封，贯验齐套不足")
     if draft_release_exists(box_code) and not formal_release_exists(box_code):
@@ -154,11 +158,14 @@ def explain_blockers(box_code: str, lane_code: str | None = None) -> list[str]:
 
 
 def can_issue_formal(box_code: str) -> dict[str, Any]:
+    from services import seal_svc
+
     ok = (
         has_active_logger(box_code)
         and not has_open_excursion(box_code)
         and not is_on_hold(box_code)
         and intake_status(box_code) == "正式收货"
+        and seal_svc.formal_upgrade_gate(box_code)["allowed"]
     )
     return {
         "ok": ok,
@@ -202,6 +209,27 @@ def snapshot_box(box_code: str) -> dict[str, Any]:
         "blockers": explain_blockers(box_code),
         "handoff": handoff_readiness(box_code),
     }
+
+
+def seal_view(box_code: str) -> dict[str, Any]:
+    """断封与完好分开呈现（CS-F05）；拒因是否出现由升正闸决定。"""
+    from services import seal_svc
+
+    return seal_svc.box_seal_view(box_code)
+
+
+def upgrade_gate(box_code: str) -> dict[str, Any]:
+    """升正闸：断封未复绑则拒。页面/接口都读这一处。"""
+    from services import seal_svc
+
+    return seal_svc.formal_upgrade_gate(box_code)
+
+
+def bypass_tracks(box_code: str) -> dict[str, list[dict[str, Any]]]:
+    """边栏双写两轨：正式轨与旁路轨。"""
+    from services import seal_svc
+
+    return seal_svc.dual_track_view(box_code)
 
 
 def list_risk_boxes(limit: int = 40) -> list[dict[str, Any]]:

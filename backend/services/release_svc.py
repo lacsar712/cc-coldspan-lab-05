@@ -2,8 +2,10 @@
 """冷链跨段 · 放行证服务。"""
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
+import db
 from db import audit, connect, now_iso
 
 
@@ -59,6 +61,18 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+
+    if status == "正式":
+        # 已是正式：原样返回，不重复跑升正闸（避免仪号锁误伤幂等重设）。
+        if old.get("status") == "正式":
+            return old
+        # 升正席：闸门与写库同事务（BEGIN IMMEDIATE），并发也只放一份正式。
+        _upgrade_formal_txn(item_id, old, actor)
+        item = get_item(item_id)
+        if not item:
+            raise ValueError("记录不存在")
+        return item
+
     with connect() as conn:
         conn.execute("UPDATE release_cert SET status=?, updated_at=? WHERE id=?", (status, now_iso(), item_id))
         conn.commit()
@@ -67,6 +81,88 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     if not item:
         raise ValueError("记录不存在")
     return item
+
+
+# ---------------------------------------------------------------------------
+# CS-F05 · 断封未复绑禁升正
+# ---------------------------------------------------------------------------
+
+def _upgrade_formal_txn(item_id: int, old: dict[str, Any], actor: str) -> None:
+    """升正席唯一闸：只拦断封未复绑；同一仪号不得升出第二份正式。
+
+    闸门读取、影子落旁路、状态写入都在同一个 BEGIN IMMEDIATE 事务里，
+    复绑席与升正席并发时也只会有一次正式写入。
+    """
+    from services import logger_svc, seal_svc
+
+    box = str(old.get("box_code") or "")
+    if not box:
+        raise ValueError("放行证缺少箱号，禁止升正")
+
+    conn = sqlite3.connect(db.db_path(), timeout=15.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        gate = seal_svc.formal_upgrade_gate(box, conn)
+        if not gate["allowed"]:
+            # 断封偷升的影子沉入中转旁路账册（边栏双写两轨），然后拒回刷
+            seal_svc.record_bypass_shadow(
+                box_code=box,
+                logger_no=None,
+                fingerprint="断封未复绑",
+                detail=gate["reason"],
+                actor=actor,
+                conn=conn,
+            )
+            # 拒因留在证详情：草案不升格，但把拒因写回该证
+            conn.execute(
+                "UPDATE release_cert SET gate_reason=?, updated_at=? WHERE id=?",
+                (gate["reason"], now_iso(), item_id),
+            )
+            conn.commit()
+            raise ValueError(gate["reason"])
+
+        logger = logger_svc.latest_logger(box, conn)
+        logger_no = str(logger.get("logger_no")) if logger else ""
+        if logger_no and logger_svc.formal_logger_lock(box, logger_no, conn):
+            reason = f"仪号{logger_no}已升出正式，禁止重复升正"
+            seal_svc.record_bypass_shadow(
+                box_code=box,
+                logger_no=logger_no,
+                fingerprint=reason,
+                detail=reason,
+                actor=actor,
+                conn=conn,
+            )
+            conn.execute(
+                "UPDATE release_cert SET gate_reason=?, updated_at=? WHERE id=?",
+                (reason, now_iso(), item_id),
+            )
+            conn.commit()
+            raise ValueError(reason)
+
+        ts = now_iso()
+        conn.execute(
+            "UPDATE release_cert SET status=?, issued_at=?, gate_reason=NULL, updated_at=? WHERE id=?",
+            ("正式", ts, ts, item_id),
+        )
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except sqlite3.ProgrammingError:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    audit(
+        "release_cert",
+        item_id,
+        "status",
+        "升正：断封另册与复绑齐套键联检通过，写入正式",
+        actor,
+    )
 
 
 def search_keyword(kw: str) -> list[dict[str, Any]]:

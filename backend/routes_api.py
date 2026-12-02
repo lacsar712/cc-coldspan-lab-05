@@ -109,10 +109,30 @@ async def api_linkage_evaluate(request: Request, data: dict[str, Any]) -> dict[s
         "lane_code": lane,
         "blockers": linkage.explain_blockers(box, lane),
         "snapshot": linkage.snapshot_box(box),
+        "seals": linkage.seal_view(box),
+        "upgrade_gate": linkage.upgrade_gate(box),
+        "tracks": linkage.bypass_tracks(box),
+        "logger_detail": logger_svc.bind_detail(box),
         "handoff": linkage.handoff_readiness(box),
         "formal_ok": linkage.can_issue_formal(box),
         "policy": policy_bundle(),
     }
+
+
+@post("/api/seals/rebind")
+async def api_seal_rebind(request: Request, data: dict[str, Any]) -> dict[str, Any]:
+    """复绑席写口：断封后复绑齐套键刻进快照表。"""
+    u = _require_write(request)
+    box = str(data.get("box_code") or "").strip()
+    logger_no = str(data.get("logger_no") or "").strip()
+    seal_no = str(data.get("seal_no") or "").strip() or None
+    if not box or not logger_no:
+        raise HTTPException(status_code=400, detail="箱号与仪号不能为空")
+    try:
+        item = seal_svc.record_rebind(box, logger_no, seal_no, u["username"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"item": item}
 
 
 def _bind_crud(svc: Any, prefix: str, tag: str) -> list[Callable[..., Any]]:
@@ -178,6 +198,7 @@ API_HANDLERS: list[Any] = [
     api_policy,
     api_health,
     api_linkage_evaluate,
+    api_seal_rebind,
     *_bind_crud(lane_svc, "/api/lanes", "lanes"),
     *_bind_crud(intake_svc, "/api/intake", "intake"),
     *_bind_crud(logger_svc, "/api/loggers", "loggers"),
